@@ -23,10 +23,30 @@ async function privateDirectory(path: string) {
 
 const readonlyNames = new Set(["read", "grep", "find", "ls"]);
 
+/** What a running child is doing now, for live display only (never persisted). */
+export type Activity =
+  | { kind: "thinking" | "responding"; id: string }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      arguments: Record<string, unknown>;
+    };
+const clipArgs = (args: unknown): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(args && typeof args === "object" ? args : {}).map(
+      ([key, value]) => [
+        key,
+        typeof value === "string" ? value.slice(0, 300) : value,
+      ],
+    ),
+  );
+
 export async function createChild(
   ctx: ExtensionToolContext,
   pi: ExtensionAPI,
   parentId: string,
+  onActivity: (activity: Activity | undefined) => void = () => {},
 ): Promise<Child> {
   if (parentId !== ctx.sessionManager.getSessionId())
     throw new Error("Parent session mismatch");
@@ -81,7 +101,29 @@ export async function createChild(
   session.appendThinkingLevelChange(thinkingLevel);
   const system = agent.state.messages[0];
   if (system?.role === "system") session.appendMessage(system);
+  let activity: Activity | undefined;
+  const report = (next: Activity | undefined) => {
+    if (next?.kind === activity?.kind && next?.id === activity?.id) return;
+    activity = next;
+    onActivity(next);
+  };
   const unsubscribe = agent.subscribe((event) => {
+    if (event.type === "message_start" && event.message.role === "assistant")
+      report({ kind: "thinking", id: `m${event.message.timestamp}` });
+    else if (
+      event.type === "message_update" &&
+      event.assistantMessageEvent.type === "text_start" &&
+      event.message.role === "assistant"
+    )
+      report({ kind: "responding", id: `m${event.message.timestamp}` });
+    else if (event.type === "tool_execution_start")
+      report({
+        kind: "tool",
+        id: event.toolCallId,
+        name: event.toolName,
+        arguments: clipArgs(event.args),
+      });
+    else if (event.type === "agent_end") report(undefined);
     if (event.type !== "message_end") return;
     const m = event.message;
     if (
