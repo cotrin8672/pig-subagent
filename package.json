@@ -1,7 +1,7 @@
 {
   "name": "pig-subagent",
   "license": "MIT",
-  "repository": "github:cotrin8672/pi-subagent",
+  "repository": "github:cotrin8672/pig-subagent",
   "scripts": { "test": "bun test" },
   "version": "1.2.0",
   "description": "Parent-owned, read-only subagents for Pi and Pig",
