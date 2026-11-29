@@ -3,7 +3,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createChild } from "./child.ts";
+import { type Activity, createChild } from "./child.ts";
 import { peekChild } from "./history.ts";
 import {
   MAX_ACTIVE_AGENTS,
@@ -32,6 +32,8 @@ export default function subagents(pi: ExtensionAPI) {
   let owner: string | undefined;
   let manager: Manager | undefined;
   const history = new Map<string, Row>();
+  // Live child activity by child session id; display only, never persisted.
+  const activities = new Map<string, Activity>();
 
   function start(ctx: ExtensionContext) {
     const parentId = ctx.sessionManager.getSessionId();
@@ -39,6 +41,7 @@ export default function subagents(pi: ExtensionAPI) {
     if (manager) throw Error("Subagent owner changed without shutdown");
     owner = parentId;
     history.clear();
+    activities.clear();
     const unread = new Map<string, Row>();
     for (const entry of ctx.sessionManager.getBranch()) {
       if (
@@ -96,6 +99,7 @@ export default function subagents(pi: ExtensionAPI) {
     manager = undefined;
     owner = undefined;
     history.clear();
+    activities.clear();
     await local?.shutdown();
   });
   pi.events.on("pig:subagents:snapshot", (request: unknown) => {
@@ -104,7 +108,15 @@ export default function subagents(pi: ExtensionAPI) {
       reply?: (rows: Row[]) => void;
     } | null;
     if (manager && req?.parentId === owner && typeof req?.reply === "function")
-      req.reply([...history.values()].map(statusOnly));
+      req.reply(
+        [...history.values()].map((row) => ({
+          ...statusOnly(row),
+          activity:
+            row.status === "running" && row.child_session_id
+              ? activities.get(row.child_session_id)
+              : undefined,
+        })),
+      );
   });
   pi.registerTool({
     name: "spawn_agent",
@@ -118,7 +130,19 @@ export default function subagents(pi: ExtensionAPI) {
       const row = await start(ctx).spawn(
         task_name,
         message,
-        () => createChild(ctx, pi, ctx.sessionManager.getSessionId()),
+        () => {
+          const parentId = ctx.sessionManager.getSessionId();
+          let childId: string | undefined;
+          return createChild(ctx, pi, parentId, (activity) => {
+            if (!childId || owner !== parentId) return;
+            if (activity) activities.set(childId, activity);
+            else activities.delete(childId);
+            pi.events.emit("pig:subagents:changed", { parentId });
+          }).then((child) => {
+            childId = child.id;
+            return child;
+          });
+        },
         signal,
       );
       return result(row.child_session_id ? statusOnly(row) : row);

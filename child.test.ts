@@ -16,7 +16,7 @@ import {
   ModelRuntime,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import { createChild } from "./child.ts";
+import { type Activity, createChild } from "./child.ts";
 import { childDirectory } from "./history.ts";
 
 async function fixture(dir: string, persistent: boolean) {
@@ -82,14 +82,20 @@ async function fixture(dir: string, persistent: boolean) {
     getActiveTools: () => ["read", "bash", "spawn_agent"],
     getThinkingLevel: () => "low",
   } as ExtensionAPI;
-  const child = await createChild(ctx, pi, sessionManager.getSessionId());
-  return { child, faux, calls, parent: sessionManager, registry };
+  const activity: (Activity | undefined)[] = [];
+  const child = await createChild(ctx, pi, sessionManager.getSessionId(), (a) =>
+    activity.push(a),
+  );
+  return { child, faux, calls, parent: sessionManager, registry, activity };
 }
 
 test("parent-only registration and auth, nested permission denial and standard isolated history", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-child-"));
   try {
-    const { child, faux, calls, parent, registry } = await fixture(dir, true);
+    const { child, faux, calls, parent, registry, activity } = await fixture(
+      dir,
+      true,
+    );
     faux.setResponses([
       (context, options, _state, model) => {
         expect([
@@ -127,6 +133,15 @@ test("parent-only registration and auth, nested permission denial and standard i
     try {
       expect(await child.prompt("inspect")).toBe("denied");
       expect(calls).toEqual(["read:restricted"]);
+      expect(activity.map((a) => a && [a.kind, "name" in a && a.name])).toEqual(
+        [
+          ["thinking", false],
+          ["tool", "read"],
+          ["thinking", false],
+          ["responding", false],
+          undefined,
+        ],
+      );
       expect(await child.prompt("continue")).toBe("another turn");
     } finally {
       await child.dispose();
